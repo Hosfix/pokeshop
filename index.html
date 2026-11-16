@@ -62,7 +62,7 @@
     <div class="grande" id="total"></div>
   </div>
   <div style="padding:12px 16px 20px">
-    <input id="nombre" type="text" placeholder="Tu nombre o @usuario de Telegram" autocomplete="off">
+    <input id="nombre" type="text" placeholder="Tu nombre para identificar el pedido" autocomplete="off">
     <button id="enviar" onclick="enviar()" disabled>Enviar pedido 📤</button>
     <p style="color:var(--dim);font-size:12px;margin:6px 0 0">Los precios son <b>orientativos</b>. Te confirmo el precio final.</p>
   </div>
@@ -308,7 +308,7 @@ function pintarCarrito() {
 
 async function enviar() {
   const nombre = document.getElementById('nombre').value.trim();
-  if (!nombre) { alert('Pon tu nombre o @usuario de Telegram primero.'); return; }
+  if (!nombre) { alert('Pon tu nombre para identificar el pedido.'); return; }
   const c = calcular();
   const lineas = [];
   for (const k in carrito) lineas.push(carrito[k].qty + '× ' + k);
