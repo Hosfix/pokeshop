@@ -139,41 +139,69 @@ async function fetchRango(rango) {
   return j.values || [];
 }
 
+async function cargarDatos() {
+  // Ajustes públicos (tasa, comisión, paso, moneda)
+  const filasPub = await fetchRango('Publico!A1:B10');
+  const mapa = {};
+  filasPub.forEach(f => { if (f.length >= 2) mapa[String(f[0]).trim()] = String(f[1]).trim(); });
+  const num = (k, def) => { const v = parseFloat(String(mapa[k] || '').replace(',', '.')); return isNaN(v) ? def : v; };
+  REGLA.tasa = num('tasa_inr_por_eur', REGLA.tasa);
+  REGLA.comisionPct = num('comision_pct', REGLA.comisionPct);
+  REGLA.paso = num('paso_redondeo', REGLA.paso);
+  REGLA.moneda = mapa.moneda_venta || REGLA.moneda;
+
+  // Catálogo (columnas: Nombre, Categoria, Precio base (INR), Visible, Notas, Fin)
+  const filas = await fetchRango('Articulos!A2:F500');
+  catalogo = [];
+  filas.forEach(f => {
+    if (!f || f.length < 4) return;
+    const nombre = String(f[0]).trim();
+    const categoria = String(f[1]).trim() || 'Otros';
+    const base = parseFloat(String(f[2]).replace(',', '.'));
+    const visible = String(f[3]).trim().toUpperCase();
+    const fin = parseFin(f[5]);
+    if (!nombre || isNaN(base) || base <= 0 || visible !== 'SI') return;
+    if (fin && fin < Date.now()) return; // vencido: no se muestra
+    catalogo.push({ nombre, categoria, base, fin });
+  });
+
+  sincronizarCarrito();
+  return true;
+}
+
 async function cargar() {
   try {
-    // Ajustes públicos
-    try {
-      const filas = await fetchRango('Publico!A1:B10');
-      const mapa = {};
-      filas.forEach(f => { if (f.length >= 2) mapa[String(f[0]).trim()] = String(f[1]).trim(); });
-      const num = (k, def) => { const v = parseFloat(String(mapa[k] || '').replace(',', '.')); return isNaN(v) ? def : v; };
-      REGLA.tasa = num('tasa_inr_por_eur', REGLA.tasa);
-      REGLA.comisionPct = num('comision_pct', REGLA.comisionPct);
-      REGLA.paso = num('paso_redondeo', REGLA.paso);
-      REGLA.moneda = mapa.moneda_venta || REGLA.moneda;
-    } catch (e) { console.warn('Pestaña Publico no disponible', e); }
-
-    // Catálogo (columnas: Nombre, Categoria, Precio base (INR), Visible, Notas, Fin)
-    const filas = await fetchRango('Articulos!A2:F500');
-    catalogo = [];
-    filas.forEach(f => {
-      if (!f || f.length < 4) return;
-      const nombre = String(f[0]).trim();
-      const categoria = String(f[1]).trim() || 'Otros';
-      const base = parseFloat(String(f[2]).replace(',', '.'));
-      const visible = String(f[3]).trim().toUpperCase();
-      const fin = parseFin(f[5]);
-      if (!nombre || isNaN(base) || base <= 0 || visible !== 'SI') return;
-      if (fin && fin < Date.now()) return; // vencido: no se muestra
-      catalogo.push({ nombre, categoria, base, fin });
-    });
+    await cargarDatos();
     pintar();
+    document.getElementById('estado').textContent = '';
     document.getElementById('subtitulo').textContent = 'Precios orientativos en ' + REGLA.moneda;
   } catch (e) {
-    document.getElementById('estado').textContent =
-      '⚠️ No se pudo cargar el catálogo (' + e.message + '). Revisa: hoja compartida "cualquiera con el enlace", API key habilitada para Google Sheets API y restringida a este dominio.';
-    document.getElementById('subtitulo').textContent = 'Catálogo no disponible';
+    console.warn('cargar:', e);
+    if (!catalogo.length) {
+      document.getElementById('estado').textContent =
+        '⚠️ No se pudo cargar el catálogo (' + e.message + '). Revisa: hoja compartida "cualquiera con el enlace", API key habilitada para Google Sheets API y restringida a este dominio.';
+      document.getElementById('subtitulo').textContent = 'Catálogo no disponible';
+    }
   }
+}
+
+/* Mantiene el carrito sincronizado con el catálogo fresco:
+   actualiza precios base y quita artículos que ya no están disponibles. */
+function sincronizarCarrito() {
+  const porNombre = {};
+  catalogo.forEach(a => { porNombre[a.nombre] = a; });
+  let quitados = 0;
+  for (const nombre in carrito) {
+    const fresco = porNombre[nombre];
+    if (fresco) {
+      carrito[nombre].base = fresco.base;
+      carrito[nombre].cat = fresco.categoria;
+    } else {
+      delete carrito[nombre];
+      quitados++;
+    }
+  }
+  if (quitados) mostrarToast('⚠️ ' + quitados + ' artículo(s) del carrito ya no están disponibles y se han quitado');
 }
 
 function precioUnitario(base) {
@@ -309,6 +337,21 @@ function pintarCarrito() {
 async function enviar() {
   const nombre = document.getElementById('nombre').value.trim();
   if (!nombre) { alert('Pon tu nombre para identificar el pedido.'); return; }
+
+  // Refrescar datos justo antes de calcular: precios y tasa SIEMPRE frescos,
+  // aunque la pestaña llevara abierta horas.
+  try {
+    await cargarDatos();
+  } catch (e) {
+    mostrarToast('⚠️ No se pudo actualizar el precio. Recarga la página e inténtalo.');
+    return;
+  }
+  if (!Object.keys(carrito).length) {
+    mostrarToast('⚠️ Tu pedido ya no está disponible (algún artículo caducó).');
+    return;
+  }
+  pintarCarrito(); // actualiza los totales en pantalla con los datos frescos
+
   const c = calcular();
   const lineas = [];
   for (const k in carrito) lineas.push(carrito[k].qty + '× ' + k);
@@ -364,6 +407,21 @@ async function enviar() {
 }
 
 cargar();
+
+// Refresco automático: SIEMPRE que el usuario vuelva a la pestaña/ventana,
+// y cada 60 s mientras la tenga abierta. Así el importe se actualiza solo
+// aunque dejara la página abierta horas.
+let _ultimoRefresh = 0;
+function refrescarSiVisible() {
+  if (document.hidden) return;
+  const ahora = Date.now();
+  if (ahora - _ultimoRefresh < 3000) return; // evita doble carga (focus + visibility)
+  _ultimoRefresh = ahora;
+  cargar();
+}
+document.addEventListener('visibilitychange', refrescarSiVisible);
+window.addEventListener('focus', refrescarSiVisible);
+setInterval(refrescarSiVisible, 60000);
 </script>
 </body>
 </html>
